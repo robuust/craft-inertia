@@ -1,5 +1,10 @@
 # Release Notes for Craft Inertia
 
+## 1.2.1 - 2026-12-04
+
+- Keep a single `X-Inertia` entry in `Vary` while preserving other response variants.
+- Document opt-in caching of public page data on Craft 6 beta.3, including guest eligibility and content expiry.
+
 ## 1.2.0 - 2026-11-26
 
 - Added `deferredEntryFields` to load expensive fields on native entry pages after the first render, with optional groups that load in parallel.
