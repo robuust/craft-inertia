@@ -389,120 +389,128 @@ a page response. Projects with a global host Inertia middleware should preserve
 intentional host shares but let the public adapter alone negotiate opted-in
 routes, otherwise an outer adapter can replace the response a second time.
 
-## Cache and asset versions
+## HTTP cache and Inertia variants
 
-Every opted-in HTML and page JSON response remains `private, no-store`, including
-authenticated, preview, errors and SSR fallback. `Vary: X-Inertia` distinguishes
-representations but grants no shared-cache permission. STEP-06C adds data caching
-below this response boundary; it introduces no HTTP output cache or dependency
-watcher.
+The package sends `Cache-Control: private, no-store` on its HTML and Inertia
+responses, including successful anonymous pages, previews, exceptions and
+asset-version conflicts. Craft's response middleware can add other restrictive
+directives. `Vary: X-Inertia` keeps the HTML document and the JSON page object
+distinct for the same URL. Keep that header on both representations, along with
+any other response variation. An existing `Vary: *` takes precedence. Inertia
+uses `X-Inertia` to select the representation.
+A native Inertia visit can still send `Accept: text/html, application/xhtml+xml`.
+See [the Inertia protocol](https://inertiajs.com/docs/v3/core-concepts/the-protocol).
 
-The existing plugin `version()` uses the project's `Vite::manifestHash()`.
-Official Inertia middleware detects an outdated `X-Inertia-Version` and returns
-409 plus `X-Inertia-Location`; the client then requests a full document with the
-new build. The local fixture changes only manifest whitespace to demonstrate
-negotiation without breaking asset references. This is protocol evidence, not a
-production deployment or public-cache acceptance claim.
+Laravel Cloud's Respect Vary setting applies to custom domains. Laravel Cloud
+Support confirms that it supports `Accept` and `Accept-Encoding`, and that a
+response varying on `X-Inertia` bypasses the edge cache. The assigned
+`*.laravel.cloud` hostname is outside the scope of this setting. Keep Inertia's
+representation header on Laravel Cloud. See the [domain documentation](https://laravel.com/cloud/docs/domains).
 
-## Native public content-data caching (STEP-06C)
+A project evaluating HTTP output caching needs a cache that honors the
+representation boundary and can bypass **both lookup and storage** for everything
+outside explicitly selected public document requests. An authenticated, preview,
+token or session request can otherwise receive a previously stored guest
+document before Craft sees the request. Limit any such design to successful
+cookie-free document GETs whose HTML and embedded page props are public across
+all visitors. Include the resolved host, path and relevant query and language
+variants in its key. Verify on the final response that the request has produced
+no cookies, CSRF token, user-specific data, flash, validation errors or old input.
+Plan expiry and purge on publish, unpublish and deployment, including old asset
+references and any temporary SSR fallback. See [RFC 9111 §4.1](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.1).
 
-The [PublicContentCache project example](examples/PublicContentCache.php) composes
-Craft's `ElementCaches` collector with `DependencyCache`. It is an application
-convention for the Playground's article projections, not a new plugin API or a
-universal cache wrapper. Copy/adapt it into `App\Http` alongside the project's
-`PublicRendering` policy above. The package registers no cache middleware,
-listeners, store, schema or dependency. Use Craft's installed dependency-aware
-default store; the local evidence uses its file store across real requests.
+Leave all Inertia JSON visits and Inertia control responses outside that output
+cache. Partial and deferred reloads, resets, error bags, once props and
+infinite-scroll merge intent can change the JSON for the same URL. A stale
+`X-Inertia-Version` must reach the official adapter, which compares it with
+`Vite::manifestHash()` and can send `409` with `X-Inertia-Location` to request
+a fresh document. Inertia v3.6+ can defer that full visit on background requests.
+See [asset versioning](https://inertiajs.com/docs/v3/advanced/asset-versioning).
 
-Keep `'cacheEnabled' => false` in `config/site-content.php` until the selected
-projections are deliberately public. Only article overview/detail routes carry
-`metadata(['public.ssr' => true, 'public.contentCache' => true])`. Both flags and
-the strict boolean config opt-in are required. The existing guest eligibility
-excludes CP/actions, authenticated visitors, native consumed route/site tokens,
-preview elements/markers/headers and session errors/messages/Inertia flash. This
-cache also excludes old form input. A session that contains only normal guest
-framework bookkeeping is not itself personalized content. Projects with any
-other personalization must extend their owning eligibility policy first.
+## Opt-in cache for public page data
 
-The detail projection runs only after native `CurrentElement` resolution and
-section checks. Collect the matched element explicitly because routing hydrated
-it before cache collection began:
+Cache the output of a selected content projection on the server. HTML, SSR and
+Inertia visits can reuse the same data while the renderer still builds each page
+object and runs the normal prop selection, deferred loaders and asset-version
+negotiation. Keep headers, cookies, CSRF, SEO, preview state, form errors, old
+input and flash in the request that owns them.
+
+Copy the [PublicContentCache example](examples/PublicContentCache.php) into
+`App\PublicFrontend`. In `config/site-content.php`, leave `cacheEnabled` at
+`false` until the selected projections have been reviewed. The opt-in is the
+strict `true` flag plus an explicit call around each selected projection. The
+example checks `HandleEntryRequests::isPublicGuest()` with the actual entry Craft
+matched before any cache lookup or write. Signed-in users, previews, site and
+preview tokens, and session flash or form state bypass the data cache. This check
+also honors any project `publicPagePolicy`. Invoke it before adapting the
+response so that the adapter has yet to consume flash.
+
+For example, set `publicProps` to a [named callback](EXTENDING.md#native-project-props-14)
+and use the following method in that class. It selects live navigation items for
+the resolved site and reuses the data across entries in that site.
 
 ```php
-$data = PublicContentCache::remember(request(), ['article', $entry->getCanonicalId()], function () use ($entry): array {
-    ElementCaches::collectCacheInfoForElement($entry);
-    $this->loadContent($entry, 'articles');
+use CraftCms\Cms\Entry\Elements\Entry;
+use CraftCms\Cms\Support\Facades\ElementCaches;
+use Robuust\CraftInertia\Http\PublicPageContext;
 
-    return [
-        ...$this->articleSummary($entry),
-        'body' => $this->textField($entry, config('site-content.articles.bodyField')),
-        ...$this->content($entry, 'articles'),
-    ];
-});
+public static function navigation(PublicPageContext $context): array
+{
+    $navigation = PublicContentCache::remember(
+        $context->request,
+        $context->entry,
+        ['navigation'],
+        static function () use ($context): array {
+            $items = Entry::find()
+                ->section('navigation')
+                ->siteId($context->site->id)
+                ->status(Entry::STATUS_LIVE)
+                ->ignorePlaceholders()
+                ->noCache()
+                ->all();
 
-return Inertia::render('Site/Articles/Show', [
-    ...$this->pageProps($entry), // Always current request policy and SEO.
-    'entry' => $data,
-    'isPreview' => $entry->previewing,
-]);
+            $links = [];
+            foreach ($items as $item) {
+                ElementCaches::collectCacheInfoForElement($item);
+                $links[] = ['title' => $item->title, 'url' => $item->getUrl()];
+            }
+
+            return $links;
+        },
+    );
+
+    return ['layout' => ['navigation' => $navigation]];
+}
 ```
 
-The overview normalizes `q`, `topic`, `sort` and positive page input before
-lookup. Its key inputs are `['articles', $filters, $page, 20]`. Inside the
-collector the existing native queries resolve topics, search/relations, count,
-sort and bounded offset/limit; the value contains only projected entries/topics,
-total/current page and section existence. Reconstruct the paginator and its
-query links outside the cache using the native current-site URL. SEO, canonical
-and alternate links, robots, JSON-LD, globals, preview state, flash, HTTP status,
-SSR eligibility and asset-version negotiation remain outside both data values.
-HTML and page JSON therefore consume the same data without reusing policy.
+A project controller can use the same helper within its `PublicRenderer` props
+callback. For an entry-specific projection, pass the canonical entry ID in the
+key inputs and collect that entry inside the projection. For a listing, include
+normalized filters, sort, page and page size. Include other configuration that
+affects the values, and bump the projection version when deploys change the
+projection or its inputs. Keep project account and permission decisions outside
+the data cache. For a deferred project prop, put the cache call inside its
+loader and use a key specific to that projection. Let Inertia determine which
+loaders run. Store only plain public data, so the same key can be used
+independently of the request's Inertia headers.
 
-Keys contain native site ID/UID/base URL, normalized flow inputs, article/taxonomy
-schema config and a projection version. The example's `v1` must change when
-projection code, transforms or other output-affecting deployment inputs change;
-non-Craft data needs its own evidenced dependency or must stay uncached.
-Indexing settings are deliberately outside this key so a warmed public value
-cannot freeze yesterday's crawler policy. No raw request URL, session, user,
-query object, full element, response or head projection is stored.
+In Craft 6 beta.3, the native collector gathers element dependencies and looks
+ahead to publication and expiry for ordinary dynamic-status entry queries
+executed within it. Keep those queries inside the projection and explicitly
+collect any entries or assets already loaded before it. Craft's native saves and
+deletes invalidate the collected tags. The example uses Craft's dependency-aware
+store and caps the lifetime at five minutes or the collector's earlier expiry.
+A zero remaining lifetime skips the write. Keep projections with other
+expiration requirements out of the cache until their dependencies and expiry are
+defined. Check scheduled transitions for queries that use preloaded results,
+custom joins or static statuses. In a multi-instance deployment, use a store
+shared by the processes that read the cache and invalidate its tags. This
+example's TTL bounds staleness if a save overlaps with filling the cache. Use an
+uncached projection wherever that window is unacceptable.
 
-Native element queries collect their tags even for empty results, retaining the
-dependency when a missing filter later becomes available or new content is
-published. Explicitly call `collectCacheInfoForElement()` for every projected
-related element, including eager-loaded assets and recursively projected Matrix
-children: hydration may have happened outside the current collector. Relation
-queries and native owner invalidation also retain membership dependencies.
-Saves, publish/unpublish and delete use native element APIs, which invalidate
-the collected dependency. The example adds no manual purge or tag strings.
-
-The TTL is at most 300 seconds and no later than the collector's nearest expiry.
-On a miss, two native current-site queries also find the earliest enabled pending
-publication and live expiry across canonical entries, including off-page and
-currently invisible content. The project registers those dates with
-`ElementCaches::setCacheExpiryDate()`. On the fixed CMS source, live/pending
-queries compare against `now()->endOfMinute()`; the data TTL therefore ends at
-the **start of the publication/expiry minute**, preserving native visibility
-without waiting for a save, queue job or manual purge. A zero remaining TTL is
-not stored. The collector is stopped in `finally`, including projection errors.
-
-These broad scheduling queries intentionally collect broad native Entry tags.
-Any canonical entry save can invalidate multiple flows/sites; this is safe
-conservative invalidation, not a cache-granularity or performance claim. The
-evidence covers the normal dynamic native statuses, not static-status cron
-operation, arbitrary third-party fields, distributed stores, concurrent writes
-or nested output/template caches. Never wrap the entire response or assume
-element tags invalidate arbitrary config, remote data or a second cache layer.
-Recheck these APIs and minute semantics on Craft upgrades.
-
-`ElementQuery::cache()/noCache()` is the native alternative for query-result
-caching. This example keeps queries uncached and caches only the final public
-arrays with the native collector, avoiding a second cache lifetime. It needs no
-custom invalidation watcher or shared-cache response policy. Full HTTP/CDN/browser
-caching and account-dependent policies remain deferred.
-
-Pinned primary sources: [ElementCaches](https://github.com/craftcms/cms/blob/0506c32b44efbe3e7f5fded46a7c1d39de699d5b/src/Element/ElementCaches.php),
-[query tag collection](https://github.com/craftcms/cms/blob/0506c32b44efbe3e7f5fded46a7c1d39de699d5b/src/Element/Queries/Concerns/CollectsCacheTags.php),
-[Entry status queries](https://github.com/craftcms/cms/blob/0506c32b44efbe3e7f5fded46a7c1d39de699d5b/src/Element/Queries/EntryQuery.php)
-and [Craft's dependency-aware store](https://github.com/craftcms/laravel-dependency-aware-cache).
+Pinned Craft 6 beta.3 sources: [ElementCaches](https://github.com/craftcms/cms/blob/3a3f6164ba72e08cb7244dc5cdb70677720dec59/src/Element/ElementCaches.php),
+[entry status lookups](https://github.com/craftcms/cms/blob/3a3f6164ba72e08cb7244dc5cdb70677720dec59/src/Element/Queries/EntryQuery.php)
+and [dependency collector](https://github.com/craftcms/cms/blob/3a3f6164ba72e08cb7244dc5cdb70677720dec59/src/View/CacheCollectors/DependencyCollector.php).
 
 Primary APIs: [official SSR](https://inertiajs.com/docs/v3/advanced/server-side-rendering),
 [Head](https://inertiajs.com/docs/v3/the-basics/title-and-meta),

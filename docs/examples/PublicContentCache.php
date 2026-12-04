@@ -1,6 +1,8 @@
 <?php
 
-namespace App\Http;
+declare(strict_types=1);
+
+namespace App\PublicFrontend;
 
 use Closure;
 use CraftCms\Cms\Entry\Elements\Entry;
@@ -8,31 +10,30 @@ use CraftCms\Cms\Support\Facades\ElementCaches;
 use CraftCms\Cms\Support\Facades\Sites;
 use CraftCms\DependencyAwareCache\Facades\DependencyCache;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Date;
+use Robuust\CraftInertia\Http\HandleEntryRequests;
 
 /** Project example: cache explicit public arrays, never responses or elements. */
 final class PublicContentCache
 {
     /**
-     * @param array            $inputs  normalized content/query inputs, including the flow name
-     * @param Closure(): array $project public data only; no request/session/SEO policy
-     *
-     * @return array
+     * @param Request $request Current request after Craft resolves the site and any tokens.
+     * @param Entry $entry The actual matched entry used to check guest eligibility.
+     * @param array $inputs Projection name and all normalized inputs that affect its result.
+     * @param Closure(): array $project Selects public scalar and array values.
+     * @return array The selected public data.
      */
-    public static function remember(Request $request, array $inputs, Closure $project): array
+    public static function remember(Request $request, Entry $entry, array $inputs, Closure $project): array
     {
         if (config('site-content.cacheEnabled') !== true
-            || $request->route()?->getMetadata('public.contentCache') !== true
-            || !PublicRendering::allowsSsr($request)
-            || ($request->hasSession() && $request->session()->has('_old_input'))) {
+            || !$request->isMethod('GET')
+            || !app(HandleEntryRequests::class)->isPublicGuest($request, $entry)) {
             return $project();
         }
 
         $site = Sites::getCurrentSite();
         $key = 'site-content:'.hash('sha256', json_encode([
             // Bump when projection code, transforms or deployment inputs change.
-            'v1', $site->id, $site->uid, $site->getBaseUrl(),
-            config('site-content.articles'), config('site-content.taxonomy'), $inputs,
+            'v2', $site->id, $site->uid, $site->language, $site->getBaseUrl(), $inputs,
         ], JSON_THROW_ON_ERROR));
         $cached = DependencyCache::get($key);
         if ($cached !== null) {
@@ -41,17 +42,6 @@ final class PublicContentCache
 
         ElementCaches::startCollectingCacheInfo();
         try {
-            // Include off-page and currently invisible entries. Native live queries
-            // change at the start of a minute in this pinned Craft version.
-            $query = Entry::find()->siteId($site->id)->ignorePlaceholders();
-            $pending = (clone $query)->status(Entry::STATUS_PENDING)->orderBy('postDate')->one();
-            if ($pending?->postDate !== null) {
-                ElementCaches::setCacheExpiryDate(Date::instance($pending->postDate)->startOfMinute());
-            }
-            $expiring = (clone $query)->expiryDate('> now')->orderBy('expiryDate')->one();
-            if ($expiring?->expiryDate !== null) {
-                ElementCaches::setCacheExpiryDate(Date::instance($expiring->expiryDate)->startOfMinute());
-            }
             $data = $project();
         } finally {
             [$dependency, $duration] = ElementCaches::stopCollectingCacheInfo();

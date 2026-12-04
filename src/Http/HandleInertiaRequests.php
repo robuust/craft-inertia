@@ -16,6 +16,7 @@ use Inertia\Support\Header;
 use Override;
 use Symfony\Component\HttpFoundation\Response;
 
+/** Applies the public frontend's Inertia protocol and response protection. */
 class HandleInertiaRequests extends Middleware
 {
     #[Override]
@@ -93,11 +94,21 @@ class HandleInertiaRequests extends Middleware
             : 'noindex, nofollow';
     }
 
-    /** Apply the same policy to project-owned exception responses outside route middleware. */
+    /**
+     * Apply the same policy to project-owned exception responses outside route middleware.
+     *
+     * @param Response $response The rendered page or adapter control response.
+     * @param string $robots The indexing directive for a successful page.
+     * @return Response The protected response.
+     */
     public function protectResponse(Response $response, string $robots = 'noindex, nofollow'): Response
     {
         app(ResponseHeaders::class)->noCache();
-        $response->setVary([...$response->getVary(), Header::INERTIA]);
+        $vary = [strtolower(Header::INERTIA) => Header::INERTIA];
+        foreach (array_filter($response->getVary(), strlen(...)) as $header) {
+            $vary[strtolower($header)] ??= $header;
+        }
+        $response->setVary(isset($vary['*']) ? '*' : implode(', ', $vary));
         $response->headers->set('Cache-Control', 'private, no-store');
         $response->headers->set('X-Robots-Tag', $response->getStatusCode() === 200
             ? $robots
