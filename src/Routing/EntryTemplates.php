@@ -23,8 +23,7 @@ final class EntryTemplates
         $entry = $event->element;
         $request = request();
         if ($event->handled || $event->route !== null || !$entry instanceof Entry
-            || !$request->isSiteRequest() || $request->isActionRequest()
-            || !$request->isMethodSafe() || Cms::config()->headlessMode
+            || !$request->isSiteRequest() || $request->isActionRequest() || Cms::config()->headlessMode
             || (!$entry->previewing && $entry->getStatus() !== Entry::STATUS_LIVE)) {
             return;
         }
@@ -40,6 +39,7 @@ final class EntryTemplates
             throw new InvalidArgumentException('An inertia: entry template must name a page component.');
         }
 
+        // Check the method at dispatch so Craft never treats the component as a Twig template.
         $event->route = new ControllerRoute(EntryController::class, ['component' => $component]);
     }
 }

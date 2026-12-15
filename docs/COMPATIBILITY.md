@@ -67,6 +67,18 @@ status, key headers and the intended fields. Keep evidence private when it
 contains preview URLs, tokens or form payloads. Use run-owned infrastructure
 and retain the locks and evidence before cleaning it up.
 
+### Entry method regression
+
+Use the current plugin checkout in a consumer with an `inertia:` homepage and
+a nested `inertia:` entry. Check both URLs.
+
+- GET renders the page. HEAD returns the same status without a body.
+- Send POST, PUT, PATCH and DELETE with valid CSRF credentials and no Craft
+  action. Expect 405 with `Allow: GET, HEAD` and no Twig lookup for the component.
+  The same applies to OPTIONS if it reaches the entry controller.
+- Confirm that a form POST with a Craft action, an explicit POST route and a
+  regular Twig entry still reach their own handlers.
+
 ## Known limits
 
 - The historical Craft beta.1 account control found four native regressions.
