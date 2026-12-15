@@ -1,5 +1,9 @@
 # Release Notes for Craft Inertia
 
+## 1.2.2 - 2026-12-15
+
+- Return HTTP 405 with `Allow: GET, HEAD` for unsupported methods on native Inertia entry pages.
+
 ## 1.2.1 - 2026-12-04
 
 - Keep a single `X-Inertia` entry in `Vary` while preserving other response variants.
